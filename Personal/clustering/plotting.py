@@ -443,5 +443,302 @@ def plot_consensus_matrix(result, threshold=None, order_by_stable_groups=True, t
         return fig, ax, Z
 
 
-def plot_cluster_by_class_composition():
-    """"""
+_NEURON_FEATURE_LABELS = {
+    "Firing_Rate": "Firing rate (Hz)",
+    "AP_Threshold": "AP threshold (mV)",
+    "AP_Duration": "AP duration (ms)",
+    "mean_Vm": "Mean Vm (mV)",
+    "SD_Vm": "Vm SD (mV)",
+    "FFT_LF": "FFT amplitude, 1–10 Hz (mV)",
+    "FFT_HF": "FFT amplitude, 30–90 Hz (mV)",
+}
+
+
+def _selected_neuron_groups(result, top_n=None, min_size=1):
+    """Select cleaned-row indices without changing the clustering result."""
+    if result is None:
+        raise ValueError("Run clustering or consensus first.")
+    if min_size < 1 or (top_n is not None and top_n < 1):
+        raise ValueError("min_size and top_n must be positive.")
+    if result.consensus_matrix is not None:
+        # Match the group numbering used by ClusterResult's filtered summaries.
+        groups = [
+            (f"G{i}", members)
+            for i, members in enumerate(result.select_stable_groups(top_n, min_size))
+        ]
+    elif result.cluster_labels is not None:
+        groups = [
+            (f"C{label}" if label != -1 else "Noise", [
+                i for i, value in enumerate(result.cluster_labels) if value == label
+            ])
+            for label in sorted(set(result.cluster_labels))
+        ]
+        groups = sorted(
+            [(name, members) for name, members in groups if len(members) >= min_size],
+            key=lambda group: len(group[1]), reverse=True,
+        )
+        if top_n is not None:
+            groups = groups[:top_n]
+    else:
+        raise ValueError("The result has neither clustering labels nor consensus groups.")
+    if not groups:
+        raise ValueError("No groups match the selection.")
+    return groups
+
+
+def _neuron_feature_columns(result, features=None):
+    """Resolve matrix columns; the default layout matches the Part 1 adapter."""
+    names = result.vector_field_names
+    if names is None:
+        names = list(_NEURON_FEATURE_LABELS)
+    if len(names) != len(result.matrix[0]):
+        raise ValueError("Set result.vector_field_names to match the matrix columns.")
+    requested = list(names) if features is None else list(features)
+    if not requested or any(name not in names for name in requested):
+        raise ValueError(f"Select at least one feature from {list(names)}.")
+    return [(name, names.index(name)) for name in requested]
+
+
+def plot_stable_group_profile_heatmap(
+    result, features=None, top_n=None, min_size=1, figsize=None,
+    annotate=False, color_scale_cap=None, title=None,
+):
+    """Plot group means relative to the entire cleaned population, as in SleepProject.
+
+    Colour = (group mean - overall mean) / overall population SD. Filtering
+    groups does not change that reference. Constant features are shown as zero.
+    Accepts either single-run clusters or consensus stable groups.
+    """
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    groups = _selected_neuron_groups(result, top_n, min_size)
+    columns = _neuron_feature_columns(result, features)
+    x = np.asarray(result.matrix, dtype=float)[:, [index for _, index in columns]]
+    overall_mean, overall_sd = x.mean(axis=0), x.std(axis=0)
+    values = np.asarray([
+        np.divide(x[members].mean(axis=0) - overall_mean, overall_sd,
+                  out=np.zeros_like(overall_mean), where=overall_sd > 0)
+        for _, members in groups
+    ])
+    if color_scale_cap is not None and color_scale_cap <= 0:
+        raise ValueError("color_scale_cap must be positive.")
+    limit = max(float(np.abs(values).max()), 1e-12)
+    if color_scale_cap is not None:
+        limit = min(limit, color_scale_cap)
+    fig, ax = plt.subplots(
+        figsize=figsize or (max(7, 1.2 * len(columns)), max(3, 0.6 * len(groups) + 2)),
+        constrained_layout=True,
+    )
+    image = ax.imshow(values, aspect="auto", cmap="RdBu_r", vmin=-limit, vmax=limit)
+    ax.set_xticks(range(len(columns)),
+                   [_NEURON_FEATURE_LABELS.get(name, name) for name, _ in columns],
+                   rotation=35, ha="right")
+    ax.set_yticks(range(len(groups)), [f"{name} (n={len(members)})" for name, members in groups])
+    ax.set_title(title or "Group feature profiles")
+    if annotate:
+        for i, row in enumerate(values):
+            for j, value in enumerate(row):
+                ax.text(j, i, f"{value:.2f}", ha="center", va="center",
+                        color="white" if abs(value) > limit * 0.55 else "black")
+    extend = "both" if np.abs(values).max() > limit else "neither"
+    fig.colorbar(image, ax=ax, label="Group mean − overall mean (overall SDs)", extend=extend)
+    return fig, ax
+
+
+def plot_stable_group_ridgelines(
+    result, features=None, top_n=10, min_size=1, figsize=None, title=None,
+    bw_adjust=0.9, show_reference=True, continuous_style="kde",
+    continuous_bins="auto", max_cols=None, histogram_indices=None,
+):
+    """Show per-group feature distributions in original units.
+
+    Dashed lines mark the median of the entire cleaned population. Curves use
+    a common density-height scale within each feature panel. Singleton/constant
+    groups are drawn as vertical marks instead of estimating a density.
+    histogram_indices selects zero-based panel positions to render as histograms,
+    in the order of features when supplied. Other panels use continuous_style.
+    """
+    import matplotlib.pyplot as plt
+    import numpy as np
+    import seaborn as sns
+    from scipy.stats import gaussian_kde
+
+    groups = _selected_neuron_groups(result, top_n, min_size)
+    columns = _neuron_feature_columns(result, features)
+    if continuous_style not in ("kde", "hist") or bw_adjust <= 0 or (max_cols is not None and max_cols < 1):
+        raise ValueError("Use 'kde' or 'hist', positive bw_adjust, and max_cols >= 1.")
+    histogram_indices = [] if histogram_indices is None else list(histogram_indices)
+    if any(not isinstance(i, (int, np.integer)) or isinstance(i, bool)
+           or i < 0 or i >= len(columns) for i in histogram_indices):
+        raise ValueError(f"histogram_indices must contain panel indices from 0 to {len(columns) - 1}.")
+    histogram_indices = set(histogram_indices)
+    x = np.asarray(result.matrix, dtype=float)
+    ncols = len(columns) if max_cols is None else min(max_cols, len(columns))
+    nrows = (len(columns) + ncols - 1) // ncols
+    n_groups = len(groups)
+    fig, axes = plt.subplots(
+        nrows, ncols, squeeze=False, constrained_layout=False,
+        figsize=figsize or (max(6, 4.2 * ncols), max(4.8, 0.62 * n_groups + 2) * nrows),
+    )
+    # Preserve the sleep project's group palette, extending it rather than
+    # reusing colours when more than ten groups are displayed.
+    palette = [
+        "#1f77b4", "#2ca02c", "#d62728", "#9467bd", "#8c564b",
+        "#e377c2", "#ff7f0e", "#7f7f7f", "#bcbd22", "#17becf",
+    ]
+    if n_groups > len(palette):
+        palette += sns.color_palette("husl", n_colors=n_groups - len(palette))
+    positions = list(reversed(range(n_groups)))
+    group_labels = [f"{label} (n={len(members)})" for label, members in groups]
+    max_label_length = max(len(label) for label in group_labels)
+    left_margin = min(0.38, max(0.19, 0.12 + 0.006 * max_label_length))
+    ridge_height = 0.85
+
+    for axis_index, (ax, (name, index)) in enumerate(zip(axes.flat, columns)):
+        panel_style = "hist" if axis_index in histogram_indices else continuous_style
+        group_values = [x[members, index] for _, members in groups]
+        selected_values = np.concatenate(group_values)
+        lo, hi = float(selected_values.min()), float(selected_values.max())
+        padding = 0.08 * (hi - lo) if hi > lo else max(abs(lo) * 0.08, 0.1)
+        grid = np.linspace(lo - padding, hi + padding, 256)
+        if name in ("Firing_Rate", "AP_Duration", "SD_Vm", "FFT_LF", "FFT_HF"):
+            grid = np.linspace(max(0, lo - padding), hi + padding, 256)
+        edges = np.histogram_bin_edges(selected_values, bins=continuous_bins)
+        profiles = []
+        for values in group_values:
+            if panel_style == "hist":
+                # Like the original, show probability per common bin, not density.
+                counts, _ = np.histogram(values, bins=edges)
+                profiles.append(counts.astype(float) / len(values))
+            elif len(values) < 2 or np.ptp(values) == 0:
+                profiles.append(None)
+            else:
+                try:
+                    kde = gaussian_kde(
+                        values, bw_method=lambda kde_obj: kde_obj.scotts_factor() * bw_adjust,
+                    )
+                    profiles.append(kde(grid))
+                except (ValueError, np.linalg.LinAlgError):
+                    # Singular or otherwise unsuitable samples get the same
+                    # small marker as singleton/constant groups.
+                    profiles.append(None)
+        peak = max((float(profile.max()) for profile in profiles if profile is not None), default=1)
+        if peak == 0:
+            peak = 1
+
+        if show_reference:
+            ax.axvline(np.median(x[:, index]), color="#4a4a4a",
+                       linestyle=(0, (3, 3)), linewidth=1, alpha=0.85, zorder=0)
+        ax.set_facecolor("#f7f7f7")
+        ax.set_axisbelow(True)
+        ax.grid(axis="x", color="#e4e4e4", linewidth=0.8)
+
+        for i, (values, profile) in enumerate(zip(group_values, profiles)):
+            baseline = positions[i]
+            colour = palette[i]
+            xmin, xmax = (edges[0], edges[-1]) if panel_style == "hist" else (grid[0], grid[-1])
+            ax.hlines(baseline, xmin, xmax, color="#ebebeb", linewidth=0.8, zorder=1)
+            if profile is None:
+                marker_y = baseline + ridge_height * 0.35
+                ax.vlines(values[0], baseline, marker_y, color=colour, linewidth=1.8, zorder=3)
+                ax.scatter([values[0]], [marker_y], s=28, color=colour,
+                           edgecolor="white", linewidth=0.6, zorder=4)
+            elif panel_style == "hist":
+                heights = baseline + np.append(profile / peak * ridge_height,
+                                                profile[-1] / peak * ridge_height)
+                ax.fill_between(edges, baseline, heights, step="post", color=colour,
+                                alpha=0.55, linewidth=0, zorder=2)
+                ax.step(edges, heights, where="post", color=colour, linewidth=1.6, zorder=3)
+            else:
+                heights = baseline + ridge_height * profile / peak
+                ax.fill_between(grid, baseline, heights, color=colour, alpha=0.55,
+                                linewidth=0, zorder=2)
+                ax.plot(grid, heights, color=colour, linewidth=1.6, zorder=3)
+        ax.set_xlim(xmin, xmax)
+        ax.set_ylim(-0.5, n_groups - 1 + ridge_height + 0.4)
+        ax.set_title(_NEURON_FEATURE_LABELS.get(name, name), pad=10)
+        ax.set_xlabel("")
+        ax.set_yticks(positions)
+        ax.tick_params(axis="y", length=0)
+        if axis_index % ncols == 0:
+            ax.set_yticklabels(group_labels)
+            ax.tick_params(axis="y", labelleft=True, pad=8)
+        else:
+            ax.set_yticklabels([])
+            ax.tick_params(axis="y", labelleft=False)
+        ax.spines[["top", "right", "left"]].set_visible(False)
+        ax.spines["bottom"].set_color("#bdbdbd")
+    for ax in list(axes.flat)[len(columns):]:
+        ax.set_visible(False)
+    if title is None:
+        kind = "Stable group" if result.consensus_matrix is not None else "Cluster"
+        title = f"{kind} feature distributions: {result.method}"
+        if show_reference:
+            title += " (dashed: overall median)"
+    fig.suptitle(title, x=(left_margin + 0.995) / 2,
+                 y=0.99 if nrows > 1 else 0.98, fontsize=16)
+    fig.subplots_adjust(left=left_margin, right=0.995, bottom=0.12,
+                        top=0.91 if nrows > 1 else 0.85,
+                        wspace=0.06, hspace=0.22 if nrows > 1 else 0)
+    if nrows == 1 and ncols == 1:
+        returned_axes = axes.flat[0]
+    elif nrows == 1:
+        returned_axes = axes.ravel()[:len(columns)]
+    else:
+        returned_axes = axes
+    plt.show()
+    return fig, returned_axes
+
+
+def plot_cluster_by_class_composition(
+    result, top_n=None, min_size=1, normalize="group", figsize=None, title=None,
+):
+    """Compare groups with known classes using counts or proportions.
+
+    normalize='group': class proportions within each displayed group.
+    normalize='class': fraction of each class assigned to each displayed group,
+    using all cleaned neurons as the denominator, including omitted groups.
+    normalize=None: raw counts. Annotations always include neuron counts.
+    """
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    groups = _selected_neuron_groups(result, top_n, min_size)
+    if normalize not in (None, "group", "class"):
+        raise ValueError("normalize must be None, 'group', or 'class'.")
+    if len(result.vector_metadata) != len(result.matrix):
+        raise ValueError("Neuron metadata must be aligned to the matrix.")
+    classes = [row.get("Cell_Type", "Unknown") for row in result.vector_metadata]
+    class_names = ["EXC", "PV", "VIP", "SST"]
+    class_names += sorted(set(classes) - set(class_names))
+    counts = np.asarray([
+        [sum(classes[i] == cell_type for i in members) for cell_type in class_names]
+        for _, members in groups
+    ])
+    values = counts.astype(float)
+    if normalize is not None:
+        denominator = (counts.sum(axis=1, keepdims=True) if normalize == "group"
+                       else np.asarray([classes.count(name) for name in class_names]))
+        values = np.divide(values, denominator, out=np.zeros_like(values), where=denominator > 0)
+    fig, ax = plt.subplots(
+        figsize=figsize or (6.5, max(3, 0.65 * len(groups) + 2)), constrained_layout=True,
+    )
+    image = ax.imshow(values, aspect="auto", cmap="Blues", vmin=0,
+                      vmax=1 if normalize is not None else max(1, int(counts.max())))
+    ax.set_xticks(range(len(class_names)), class_names)
+    ax.set_yticks(range(len(groups)), [f"{name} (n={len(members)})" for name, members in groups])
+    ax.set_xlabel("Known cell class")
+    ax.set_ylabel("Group")
+    ax.set_title(title or "Group composition by known cell class")
+    for i in range(len(groups)):
+        for j in range(len(class_names)):
+            text = str(counts[i, j])
+            if normalize is not None:
+                text += f"\n({values[i, j]:.0%})"
+            ax.text(j, i, text, ha="center", va="center",
+                    color="white" if values[i, j] > image.norm.vmax * 0.55 else "black")
+    label = {None: "Neuron count", "group": "Proportion within group",
+             "class": "Proportion of all neurons in class"}[normalize]
+    fig.colorbar(image, ax=ax, label=label)
+    return fig, ax
