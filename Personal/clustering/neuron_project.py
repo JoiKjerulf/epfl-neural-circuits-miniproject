@@ -1,5 +1,6 @@
 import pandas as pd
 from clusterer import Clusterer
+from plotting import plot_k_evaluation
 
 class NeuronProject:
 
@@ -42,12 +43,24 @@ class NeuronProject:
         self.result = cluster_result
 
     
-    def evaluate_k_range(self, method, k_range, runs):
-        """"""
+    def evaluate_k_range(self, method, k_range=range(2, 9), runs=20, seed=0):
+        """Return score dictionaries for each k without replacing self.result.
+
+        Reuses Clusterer's cleaning, scaling, and repeated-run evaluation.
+        Hierarchical clustering is evaluated once per k because it is deterministic.
+        """
+        clusterer = Clusterer(method=method, seed=seed)
+        return clusterer.evaluate_k_range(
+            self.matrix,
+            self.vector_metadata_matrix,
+            ks=k_range,
+            runs=runs,
+        )
+        
     
 
     def consensus(self, method, k, runs):
         """"""
-        clusterer = Clusterer(method=method, k=4)
-        cluster_result = clusterer.consensus(self.matrix, self.vector_metadata_matrix)
+        clusterer = Clusterer(method=method, k=k)
+        cluster_result = clusterer.consensus(self.matrix, self.vector_metadata_matrix, runs=runs)
         self.result = cluster_result
