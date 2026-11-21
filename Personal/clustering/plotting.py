@@ -783,3 +783,446 @@ def plot_cluster_by_class_composition(
              "class": "Proportion of all neurons in class"}[normalize]
     fig.colorbar(image, ax=ax, label=label)
     return fig, ax
+
+
+def _neuron_sankey_stage(result, top_n=None, min_size=1, known_classes=False):
+    """Adapt cleaned neuron memberships to the old Sankey node structure."""
+    if result is None or len(result.vector_metadata) != len(result.matrix):
+        raise ValueError("A result with aligned neuron metadata is required.")
+    neuron_ids = [row.get("Cell_Name") for row in result.vector_metadata]
+    if any(neuron_id is None for neuron_id in neuron_ids):
+        raise ValueError("Each neuron must have a Cell_Name for matching results.")
+    if len(set(neuron_ids)) != len(neuron_ids):
+        raise ValueError("Cell_Name must be unique within each result.")
+
+    if known_classes:
+        classes = [row.get("Cell_Type") for row in result.vector_metadata]
+        if any(cell_type is None for cell_type in classes):
+            raise ValueError("Each neuron must have a Cell_Type for the known-class stage.")
+        order = [name for name in ("EXC", "PV", "VIP", "SST") if name in classes]
+        order += sorted(set(classes) - set(order))
+        groups = [(name, [i for i, value in enumerate(classes) if value == name]) for name in order]
+        kind, title = "known_class", "Known cell classes"
+    else:
+        groups = _selected_neuron_groups(result, top_n, min_size)
+        kind = "stable_group"
+        if result.consensus_matrix is not None:
+            title = f"{result.method}: consensus stable groups"
+        else:
+            title = f"{result.method}: k={len(set(result.cluster_labels))}"
+
+    nodes, membership = [], {}
+    for group_index, (label, members) in enumerate(groups):
+        node_id = f"g{group_index}"
+        nodes.append({"id": node_id, "kind": kind, "group_index": group_index,
+                      "label": label, "count": len(members), "full_count": len(members)})
+        for index in members:
+            membership[neuron_ids[index]] = node_id
+    return {"nodes": nodes, "membership": membership, "neuron_ids": neuron_ids, "title": title}
+
+
+def _neuron_sankey_pair_data(left, right, include_other_bin=True, include_excluded_bin=True):
+    """Count neuron-level flows, preserving the old 'Not shown'/excluded bins."""
+    left_ids, right_ids = set(left["neuron_ids"]), set(right["neuron_ids"])
+    if right_ids - left_ids:
+        raise ValueError("Each later result must contain the same neurons or a subset of the preceding result.")
+    counts, left_counts, right_counts = {}, {}, {}
+    for neuron_id in left["neuron_ids"]:
+        source = left["membership"].get(neuron_id, "other" if include_other_bin else None)
+        if neuron_id not in right_ids:
+            target = "excluded" if include_excluded_bin else None
+        else:
+            target = right["membership"].get(neuron_id, "other" if include_other_bin else None)
+        if source is None or target is None:
+            continue
+        counts[source, target] = counts.get((source, target), 0) + 1
+        left_counts[source] = left_counts.get(source, 0) + 1
+        right_counts[target] = right_counts.get(target, 0) + 1
+
+    left_nodes = [{**node, "count": left_counts[node["id"]]} for node in left["nodes"] if left_counts.get(node["id"], 0)]
+    right_nodes = [{**node, "count": right_counts[node["id"]]} for node in right["nodes"] if right_counts.get(node["id"], 0)]
+    for nodes, totals in [(left_nodes, left_counts), (right_nodes, right_counts)]:
+        for kind in ("other", "excluded"):
+            if totals.get(kind, 0):
+                nodes.append({"id": kind, "kind": kind, "group_index": None,
+                              "count": totals[kind], "full_count": totals[kind]})
+    left_order = {node["id"]: i for i, node in enumerate(left_nodes)}
+    right_order = {node["id"]: i for i, node in enumerate(right_nodes)}
+    flows = [(source, target, count) for (source, target), count in sorted(
+        counts.items(), key=lambda item: (left_order[item[0][0]], right_order[item[0][1]])
+    )]
+    return {"left_nodes": left_nodes, "right_nodes": right_nodes, "flows": flows,
+            "excluded_n": right_counts.get("excluded", 0),
+            "total_flow_n": sum(counts.values())}
+
+
+def plot_stable_group_sankey_chain(
+    results,
+    top_n=10,
+    min_size=1,
+    top_ns=None,
+    min_sizes=None,
+    include_other_bin=True,
+    include_excluded_bin=True,
+    excluded_labels=None,
+    grey_sink_flows=True,
+    figsize=None,
+    title=None,
+    include_known_classes=False,
+    stage_titles=None,
+):
+    """Compare neuron groupings using the original sleep-project Sankey renderer.
+
+    results contains ClusterResults (single-run or consensus). Optionally prepend
+    the known cell classes. top_ns, min_sizes and stage_titles refer to results,
+    excluding that optional known-class stage. Neurons are matched by Cell_Name;
+    later results must contain the same neurons or a subset of the preceding one.
+    """
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+    import textwrap
+    from matplotlib.colors import to_rgba
+    from matplotlib.patches import PathPatch, Rectangle
+    from matplotlib.path import Path
+
+    results = list(results)
+    if not results or (len(results) < 2 and not include_known_classes):
+        raise ValueError("Supply two results, or one result with include_known_classes=True.")
+    if top_ns is None:
+        top_ns = [top_n] * len(results)
+    if min_sizes is None:
+        min_sizes = [min_size] * len(results)
+    if len(top_ns) != len(results) or len(min_sizes) != len(results):
+        raise ValueError("top_ns and min_sizes must match the number of results.")
+    if stage_titles is not None and len(stage_titles) != len(results):
+        raise ValueError("stage_titles must match the number of results.")
+
+    stages = [
+        _neuron_sankey_stage(result, limit, minimum)
+        for result, limit, minimum in zip(results, top_ns, min_sizes)
+    ]
+    if stage_titles is not None:
+        for stage, label in zip(stages, stage_titles):
+            stage["title"] = label
+    if include_known_classes:
+        stages.insert(0, _neuron_sankey_stage(results[0], known_classes=True))
+    n_stages = len(stages)
+    if excluded_labels is None:
+        excluded_labels = ["Not retained in next result"] * (n_stages - 1)
+    if len(excluded_labels) != n_stages - 1:
+        raise ValueError("excluded_labels must have one label per transition.")
+    pair_data = [
+        _neuron_sankey_pair_data(left, right, include_other_bin, include_excluded_bin)
+        for left, right in zip(stages, stages[1:])
+    ]
+
+    palette = [
+        "#1f77b4",
+        "#2ca02c",
+        "#d62728",
+        "#9467bd",
+        "#8c564b",
+        "#e377c2",
+        "#ff7f0e",
+        "#7f7f7f",
+        "#bcbd22",
+        "#17becf",
+    ]
+    max_group_index = -1
+    for data in pair_data:
+        for node in data["left_nodes"] + data["right_nodes"]:
+            if node["kind"] == "stable_group":
+                max_group_index = max(max_group_index, node["group_index"])
+    if max_group_index + 1 > len(palette):
+        fallback_palette = sns.color_palette("husl", n_colors=max_group_index + 1 - len(palette))
+        palette = palette + [tuple(color) for color in fallback_palette]
+
+    def stable_color(group_index):
+        return palette[group_index % len(palette)]
+
+    stage_columns = []
+    for stage_index in range(n_stages):
+        nodes = []
+        source_nodes = pair_data[0]["left_nodes"] if stage_index == 0 else pair_data[stage_index - 1]["right_nodes"]
+        for node in source_nodes:
+            if node["kind"] == "excluded":
+                continue
+            nodes.append({
+                "id": f"s{stage_index}:{node['id']}",
+                "base_id": node["id"],
+                "kind": node["kind"],
+                "group_index": node["group_index"],
+                "label": node.get("label"),
+                "count": node["count"],
+            })
+        if stage_index > 0:
+            excluded_count = pair_data[stage_index - 1]["excluded_n"]
+            if include_excluded_bin and excluded_count > 0:
+                nodes.append({
+                    "id": f"s{stage_index}:excluded_from_{stage_index - 1}",
+                    "base_id": "excluded",
+                    "kind": "excluded",
+                    "group_index": None,
+                    "count": excluded_count,
+                    "excluded_label": excluded_labels[stage_index - 1],
+                })
+        stage_columns.append(nodes)
+
+    flows = []
+    for stage_index, data in enumerate(pair_data):
+        for left_node_id, right_node_id, count in data["flows"]:
+            left_id = f"s{stage_index}:{left_node_id}"
+            right_id = (
+                f"s{stage_index + 1}:excluded_from_{stage_index}"
+                if right_node_id == "excluded"
+                else f"s{stage_index + 1}:{right_node_id}"
+            )
+            flows.append({
+                "stage": stage_index,
+                "left_id": left_id,
+                "right_id": right_id,
+                "count": count,
+            })
+
+    if not flows:
+        raise ValueError("No positive flow counts available to plot.")
+
+    stage_titles = [stage["title"] for stage in stages]
+    max_label_length = max(len(title_text) for title_text in stage_titles)
+    if figsize is None:
+        figsize = (
+            max(13.0, 4.0 * n_stages + 0.04 * max_label_length),
+            max(6.2, 0.52 * max(len(column) for column in stage_columns) + 2.6),
+        )
+
+    fig, ax = plt.subplots(figsize=figsize, constrained_layout=False)
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.0)
+    ax.axis("off")
+    ax.set_facecolor("#f7f7f7")
+
+    left_margin = 0.11
+    right_margin = 0.13
+    node_width = 0.034
+    stage_xs = [
+        left_margin + i * ((1.0 - left_margin - right_margin) / (n_stages - 1))
+        for i in range(n_stages)
+    ]
+    top_margin = 0.80
+    available_height = 0.76
+    gap = min(0.018, 0.22 / max(1, max(len(column) for column in stage_columns)))
+
+    stage_totals = [sum(node["count"] for node in column) for column in stage_columns]
+    height_scale = min(
+        (available_height - gap * max(len(column) - 1, 0)) / total
+        for column, total in zip(stage_columns, stage_totals)
+        if total > 0
+    )
+
+    def node_color(node):
+        if node["kind"] == "known_class":
+            return {"EXC": "black", "PV": "red", "VIP": "blue", "SST": "orange"}.get(node["label"], "#7f7f7f")
+        if node["kind"] == "stable_group":
+            return stable_color(node["group_index"])
+        if node["kind"] == "excluded":
+            return "#969696"
+        return "#c7c7c7"
+
+    positioned_columns = []
+    for stage_index, (x, column) in enumerate(zip(stage_xs, stage_columns)):
+        cursor = top_margin
+        positioned = []
+        for node in column:
+            height = node["count"] * height_scale
+            y1 = cursor
+            y0 = y1 - height
+            positioned.append({
+                **node,
+                "x": x,
+                "y0": y0,
+                "y1": y1,
+                "height": height,
+                "y_center": (y0 + y1) / 2.0,
+                "color": node_color(node),
+                "stage_index": stage_index,
+            })
+            cursor = y0 - gap
+        positioned_columns.append(positioned)
+
+    node_by_id = {
+        node["id"]: node
+        for column in positioned_columns
+        for node in column
+    }
+    source_offsets = {
+        node["id"]: node["y1"]
+        for column in positioned_columns
+        for node in column
+    }
+    target_offsets = {
+        node["id"]: node["y1"]
+        for column in positioned_columns
+        for node in column
+    }
+
+    def add_ribbon(left_node, right_node, count):
+        height = count * height_scale
+        left_top = source_offsets[left_node["id"]]
+        left_bottom = left_top - height
+        source_offsets[left_node["id"]] = left_bottom
+
+        right_top = target_offsets[right_node["id"]]
+        right_bottom = right_top - height
+        target_offsets[right_node["id"]] = right_bottom
+
+        x0 = left_node["x"] + node_width
+        x1 = right_node["x"]
+        control_dx = (x1 - x0) * 0.38
+        path = Path(
+            [
+                (x0, left_top),
+                (x0 + control_dx, left_top),
+                (x1 - control_dx, right_top),
+                (x1, right_top),
+                (x1, right_bottom),
+                (x1 - control_dx, right_bottom),
+                (x0 + control_dx, left_bottom),
+                (x0, left_bottom),
+                (x0, left_top),
+            ],
+            [
+                Path.MOVETO,
+                Path.CURVE4,
+                Path.CURVE4,
+                Path.CURVE4,
+                Path.LINETO,
+                Path.CURVE4,
+                Path.CURVE4,
+                Path.CURVE4,
+                Path.CLOSEPOLY,
+            ],
+        )
+        ribbon_color = (
+            "#d6d6d6"
+            if grey_sink_flows and right_node["kind"] in ("change_this_to_other", "excluded")
+            else left_node["color"]
+        )
+        ax.add_patch(
+            PathPatch(
+                path,
+                facecolor=to_rgba(ribbon_color, alpha=0.45),
+                edgecolor=None,#(1.0, 1.0, 1.0, 0.65),
+                linewidth=0, #0.6
+                zorder=1.5,
+            )
+        )
+
+    for flow in flows:
+        if flow["count"] <= 0:
+            continue
+        add_ribbon(node_by_id[flow["left_id"]], node_by_id[flow["right_id"]], flow["count"])
+
+    for column in positioned_columns:
+        for node in column:
+            ax.add_patch(
+                Rectangle(
+                    (node["x"], node["y0"]),
+                    node_width,
+                    node["height"],
+                    facecolor=node["color"],
+                    edgecolor=None,#"white",
+                    linewidth=0, #0.9
+                    zorder=2.5,
+                )
+            )
+
+    def node_label(node, compact=False):
+        if node["kind"] in ("stable_group", "known_class"):
+            label = node["label"]
+            return label if compact else f"{label} (n={node['count']})"
+        if node["kind"] == "excluded":
+            base = node.get("excluded_label", "Excluded")
+            return base if compact else f"{base} (n={node['count']})"
+        return "Other" if compact else f"Not shown (n={node['count']})"
+
+    first_column = positioned_columns[0]
+    last_column = positioned_columns[-1]
+    for node in first_column:
+        ax.text(
+            node["x"] - 0.015,
+            node["y_center"],
+            node_label(node),
+            ha="right",
+            va="center",
+            fontsize=9.2,
+            color="#333333",
+        )
+    for node in last_column:
+        ax.text(
+            node["x"] + node_width + 0.015,
+            node["y_center"],
+            node_label(node),
+            ha="left",
+            va="center",
+            fontsize=9.2,
+            color="#333333",
+        )
+
+    for stage_index in range(1, n_stages - 1):
+        for node in positioned_columns[stage_index]:
+            if node["kind"] == "excluded":
+                ax.text(
+                    node["x"] + node_width + 0.012,
+                    node["y_center"],
+                    node_label(node),
+                    ha="left",
+                    va="center",
+                    fontsize=8.8,
+                    color="#4a4a4a",
+                )
+                continue
+            if node["height"] >= 0.040:
+                ax.text(
+                    node["x"] + node_width / 2.0,
+                    node["y_center"],
+                    node_label(node, compact=True),
+                    ha="center",
+                    va="center",
+                    rotation=90,
+                    fontsize=8.1,
+                    color="white" if node["kind"] == "stable_group" else "#444444",
+                    zorder=3.0,
+                )
+
+    wrap_width = max(18, 34 - 4 * max(0, n_stages - 2))
+    wrapped_stage_titles = [
+        textwrap.fill(stage_title, width=wrap_width)
+        for stage_title in stage_titles
+    ]
+    for x, stage_title in zip(stage_xs, wrapped_stage_titles):
+        ax.text(
+            x + node_width / 2.0,
+            top_margin+0.050,
+            stage_title,
+            ha="center",
+            va="center",
+            fontsize=9.8,
+            color="#444444",
+        )
+
+    starting_n = sum(flow["count"] for flow in flows if flow["stage"] == 0)
+    if title is None:
+        title = "Neuron grouping comparison"
+    fig.suptitle(title, y=0.85)
+    # ax.text(
+    #     0.50,
+    #     0.885,
+    #     f"Starting neurons: {starting_n}",
+    #     ha="center",
+    #     va="center",
+    #     fontsize=9.2,
+    #     color="#555555",
+    # )
+
+    plt.show()
+    return fig, ax

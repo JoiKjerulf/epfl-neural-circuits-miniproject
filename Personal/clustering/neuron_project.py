@@ -66,6 +66,47 @@ class NeuronProject:
             self.matrix, known_labels, ks=k_range, runs=runs,
         )
 
+    def representative_class_recovery_results(self, recovery, ks=None):
+        """Refit the run nearest each k's mean ARI without replacing self.result.
+
+        Uses the saved seed, scaling and effective algorithm options. The return
+        value maps k to ClusterResult; representative_run records the selection.
+        Ties are resolved by choosing the first run with the smallest difference.
+        """
+        evaluations = {row["k"]: row for row in recovery}
+        selected_ks = list(evaluations) if ks is None else list(ks)
+        representatives = {}
+        for k in selected_ks:
+            if k not in evaluations:
+                raise ValueError(f"No class-recovery evaluation found for k={k}.")
+            evaluation = evaluations[k]
+            if not all(key in evaluation for key in ("seed", "scale", "options")):
+                raise ValueError("Rerun evaluate_class_recovery() to record reproducible fitting settings.")
+            if evaluation["n_vectors_before_cleaning"] != len(self.matrix):
+                raise ValueError("The neuron count has changed; rerun evaluate_class_recovery().")
+            aris = evaluation["class_ari_values"]
+            if not aris:
+                raise ValueError(f"No per-run ARIs found for k={k}.")
+            run_index = min(
+                range(len(aris)),
+                key=lambda i: abs(aris[i] - evaluation["class_ari_mean"]),
+            )
+            seed = evaluation["seed"] + run_index
+            clusterer = Clusterer(
+                method=evaluation["method"], k=k, seed=seed,
+                scale=evaluation["scale"], **evaluation["options"],
+            )
+            result = clusterer.fit(self.matrix, self.vector_metadata_matrix)
+            result.vector_field_names = list(self.feature_names)
+            result.representative_run = {
+                "run_index": run_index,
+                "seed": seed,
+                "class_ari": aris[run_index],
+                "class_ari_mean": evaluation["class_ari_mean"],
+            }
+            representatives[k] = result
+        return representatives
+
     def consensus(self, method, k, runs):
         """"""
         clusterer = Clusterer(method=method, k=k)

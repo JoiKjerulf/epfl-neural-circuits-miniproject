@@ -291,6 +291,9 @@ class Clusterer:
                 "class_ari_values": scores,
                 "class_ari_mean": mean,
                 "class_ari_std": std,
+                "seed": self.seed,
+                "scale": self.scale,
+                "options": dict(run_options),
             })
         return results
 
