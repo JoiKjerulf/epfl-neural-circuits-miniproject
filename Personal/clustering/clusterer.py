@@ -1,4 +1,5 @@
 import numpy as np
+from sklearn.metrics import adjusted_rand_score
 from sklearn.preprocessing import StandardScaler
 
 from cluster_result import ClusterResult
@@ -238,6 +239,60 @@ class Clusterer:
 
         return results
 
+
+    def evaluate_class_recovery(self, matrix, known_labels, ks=range(2, 9), runs=20):
+        """Compare each clustering run against known classes, separately from stability.
+
+        known_labels must follow the original matrix row order. Missing numeric
+        vectors and their matching labels are excluded together. For each k,
+        return the individual ARIs and their mean/population SD. Hierarchical
+        clustering is evaluated once, with SD zero, because it is deterministic.
+        """
+        if self.method not in ("kmeans", "hierarchical", "gmm"):
+            raise ValueError("Class recovery supports kmeans, hierarchical, and gmm.")
+        if len(matrix) != len(known_labels):
+            raise ValueError("Matrix and known labels must have the same length.")
+        ks = list(ks)
+        if not ks:
+            return []
+        if runs < 1:
+            raise ValueError("Class recovery needs at least one run.")
+
+        clean_matrix, _, clean_positions = clean_numeric_rows(matrix)
+        # Apply the numerical cleaning mask to ground truth as well, preserving
+        # the neuron-to-label alignment without using labels to fit clusters.
+        truth = [known_labels[i] for i in clean_positions]
+        x_model = self._scaled(np.asarray(clean_matrix, dtype=float))
+        effective_runs = 1 if self.method == "hierarchical" else runs
+
+        results = []
+        for k in ks:
+            if not 1 <= k <= len(clean_matrix):
+                raise ValueError(f"k must be between 1 and {len(clean_matrix)}; got {k}.")
+            scores = []
+            for run in range(effective_runs):
+                run_options = dict(self.options)
+                # As in the existing evaluation, each repeated k-means run uses
+                # one initialisation unless n_init was explicitly configured.
+                if self.method == "kmeans" and "n_init" not in run_options:
+                    run_options["n_init"] = 1
+                _, labels = fit_model_and_labels(
+                    x_model, self.method, k, self.seed + run, run_options,
+                )
+                scores.append(float(adjusted_rand_score(truth, labels)))
+
+            mean, std = mean_std_or_none(scores)
+            results.append({
+                "method": self.method,
+                "k": int(k),
+                "runs": effective_runs,
+                "n_vectors_before_cleaning": len(matrix),
+                "n_vectors_after_cleaning": len(clean_matrix),
+                "class_ari_values": scores,
+                "class_ari_mean": mean,
+                "class_ari_std": std,
+            })
+        return results
 
     def _scaled(self, x):
         """

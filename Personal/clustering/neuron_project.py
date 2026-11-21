@@ -57,7 +57,14 @@ class NeuronProject:
             runs=runs,
         )
         
-    
+
+    def evaluate_class_recovery(self, method, k_range=range(2, 9), runs=20, seed=0):
+        """Return per-run and mean/SD ARIs against the known neuron classes."""
+        clusterer = Clusterer(method=method, seed=seed)
+        known_labels = [row["Cell_Type"] for row in self.vector_metadata_matrix]
+        return clusterer.evaluate_class_recovery(
+            self.matrix, known_labels, ks=k_range, runs=runs,
+        )
 
     def consensus(self, method, k, runs):
         """"""

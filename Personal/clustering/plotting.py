@@ -243,6 +243,47 @@ def plot_k_evaluation(rows, title=None, figsize=None):
 
 
 
+def plot_class_recovery(rows, title=None, figsize=None):
+    """Plot mean ARI against known classes, with ±SD shading across runs.
+
+    Takes the dictionaries returned by evaluate_class_recovery(). Styling
+    matches plot_k_evaluation(); this is not pairwise agreement between runs.
+    """
+    import matplotlib.pyplot as plt
+
+    if not rows:
+        raise ValueError("No class-recovery evaluation rows to plot.")
+
+    method = rows[0].get("method", "unknown")
+    ks = [row["k"] for row in rows]
+    means = [row["class_ari_mean"] for row in rows]
+    stds = [row["class_ari_std"] for row in rows]
+    colour = "#9467bd"
+
+    fig, ax = plt.subplots(
+        figsize=figsize or (4.8, 4.2), constrained_layout=True,
+    )
+    ax.set_title("ARI against known cell classes")
+    ax.set_xlabel("k")
+    ax.set_ylabel("ARI")
+    ax.set_xticks(ks)
+    ax.grid(axis="y", alpha=0.25)
+    ax.plot(ks, means, color=colour, marker="o", linewidth=2)
+
+    fill_ks, lower, upper = [], [], []
+    for k, mean, std in zip(ks, means, stds):
+        if mean is None or std is None:
+            continue
+        fill_ks.append(k)
+        lower.append(mean - std)
+        upper.append(mean + std)
+    if fill_ks:
+        ax.fill_between(fill_ks, lower, upper, color=colour, alpha=0.20)
+
+    fig.suptitle(title if title is not None else f"Class recovery: {method}")
+    return fig, ax
+
+
 def plot_consensus_matrix(result, threshold=None, order_by_stable_groups=True, title=None):
     import matplotlib.pyplot as plt
     import numpy as np
