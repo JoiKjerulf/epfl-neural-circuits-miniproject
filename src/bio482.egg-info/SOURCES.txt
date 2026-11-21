@@ -1,0 +1,17 @@
+README.md
+pyproject.toml
+src/bio482/__init__.py
+src/bio482/analysis_utils.py
+src/bio482/ap_detection.py
+src/bio482/convert_data.py
+src/bio482/data_viewer.py
+src/bio482/figures.py
+src/bio482/io.py
+src/bio482/plotting.py
+src/bio482/signal_utils.py
+src/bio482/stats_utils.py
+src/bio482.egg-info/PKG-INFO
+src/bio482.egg-info/SOURCES.txt
+src/bio482.egg-info/dependency_links.txt
+src/bio482.egg-info/requires.txt
+src/bio482.egg-info/top_level.txt

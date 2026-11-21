@@ -37,7 +37,7 @@ class NeuronProject:
 
     def cluster(self, method, k, seed=0):
         
-        clusterer = Clusterer(method=method, k=k)
+        clusterer = Clusterer(method=method, k=k, seed=seed)
         cluster_result = clusterer.fit(self.matrix, self.vector_metadata_matrix)
         self.result = cluster_result
 

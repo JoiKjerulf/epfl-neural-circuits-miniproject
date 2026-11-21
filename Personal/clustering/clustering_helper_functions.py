@@ -12,7 +12,7 @@ from sklearn.metrics import (
     silhouette_score,
 )
 from sklearn.mixture import GaussianMixture
-from sklearn.preprocessing import StandardScaler
+
 
 
 
@@ -384,3 +384,31 @@ def summarize_labels(matrix, rows, labels, feature_names=None):
         summaries.append(summary)
 
     return sorted(summaries, key=lambda row: row["count"], reverse=True)
+
+
+def summarize_stable_groups(matrix, rows, groups, feature_names=None):
+    """Summarize selected consensus groups using the single-run calculations.
+
+    Each group contains indices into the cleaned matrix and aligned metadata.
+    Only selected group members are included; omitted neurons are not pooled
+    into an extra group.
+    """
+    if len(matrix) != len(rows):
+        raise ValueError("Matrix and metadata must have the same length.")
+
+    positions = []
+    labels = []
+    for group_id, members in enumerate(groups):
+        positions.extend(members)
+        labels.extend([group_id] * len(members))
+
+    summaries = summarize_labels(
+        [matrix[i] for i in positions],
+        [rows[i] for i in positions],
+        labels,
+        feature_names=feature_names,
+    )
+    for summary in summaries:
+        summary["group"] = summary.pop("cluster")
+        summary["size"] = summary.pop("count")
+    return summaries

@@ -1,4 +1,6 @@
-from clustering_helper_functions import summarize_labels
+import math
+
+from clustering_helper_functions import summarize_labels, summarize_stable_groups
 
 
 class ClusterResult:
@@ -9,9 +11,7 @@ class ClusterResult:
         self.cluster_labels = None if labels is None else [int(label) for label in labels]
         self.clean_positions = [] if clean_positions is None else clean_positions
         self.scaled_matrix = scaled_matrix
-        self.vector_kind = None
         self.vector_field_names = None
-        self.vector_field_index = None
 
         self.consensus_matrix = None
         self.consensus_labels_runs = []
@@ -20,10 +20,6 @@ class ClusterResult:
 
         self.original_n_vectors = None
         self.clean_n_vectors = len(matrix)
-        self.restrict_to_diary_complete_cases = False
-        self.project_total_n_vectors = None
-        self.input_subset_n_vectors = None
-        self.input_subset_kind = None
 
 
     def summary(self):
@@ -41,6 +37,62 @@ class ClusterResult:
             feature_names=self.vector_field_names,
         )
 
+
+    def stable_group_summary(self, top_n=None, min_size=1):
+        """Return summary dictionaries for the selected consensus groups."""
+        if self.consensus_matrix is None:
+            raise ValueError("This result has no consensus groups. Run consensus() first.")
+        groups = self.select_stable_groups(top_n=top_n, min_size=min_size)
+        return summarize_stable_groups(
+            self.matrix, self.vector_metadata, groups,
+            feature_names=self.vector_field_names,
+        )
+
+    def print_summary(self, top_n=None, min_size=1):
+        """Print a plain-text table for single-run clusters or consensus groups.
+
+        Consensus selections use top_n and min_size. Feature values are means
+        and sample SDs in the input matrix's units, rather than scaled units.
+        A dash denotes an undefined SD for a group containing one neuron.
+        """
+        is_consensus = self.consensus_matrix is not None
+        if is_consensus:
+            summaries = self.stable_group_summary(top_n=top_n, min_size=min_size)
+            id_key, size_key = "group", "size"
+        else:
+            summaries = self.summary()
+            id_key, size_key = "cluster", "count"
+
+        if not summaries:
+            print("No groups to summarize.")
+            return
+
+        # The summary preserves feature order, including custom feature names.
+        features = [key[:-5] for key in summaries[0] if key.endswith("_mean")]
+        headers = ["Group" if is_consensus else "Cluster", "N", "Class counts", *features]
+        table_rows = []
+        for summary in summaries:
+            classes = ", ".join(
+                f"{name}={count}" for name, count in sorted(summary["class_counts"].items())
+            )
+            row = [str(summary[id_key]), str(summary[size_key]), classes or "-"]
+            for feature in features:
+                mean = summary[f"{feature}_mean"]
+                sd = summary[f"{feature}_std"]
+                sd_text = "-" if math.isnan(sd) else f"{sd:.3g}"
+                row.append(f"{mean:.3g} ± {sd_text}")
+            table_rows.append(row)
+
+        # Pad columns using native Python formatting; no DataFrame is needed.
+        widths = [
+            max(len(row[i]) for row in [headers, *table_rows])
+            for i in range(len(headers))
+        ]
+        print("Feature values: mean ± sample SD (input units).")
+        print(" | ".join(value.ljust(width) for value, width in zip(headers, widths)))
+        print("-+-".join("-" * width for width in widths))
+        for row in table_rows:
+            print(" | ".join(value.ljust(width) for value, width in zip(row, widths)))
 
     def members(self, group_id):
         """
