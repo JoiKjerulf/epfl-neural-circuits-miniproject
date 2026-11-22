@@ -9,3 +9,4 @@ scikit-posthocs
 jupyterlab
 ipykernel
 ipywidgets
+umap-learn

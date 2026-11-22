@@ -33,6 +33,43 @@ class ClusterResult:
         self.original_n_vectors = None
         self.clean_n_vectors = len(matrix)
 
+        self.umap_embedding = None
+        self.umap_settings = None
+
+    def compute_umap(self, n_neighbors=15, min_dist=0.1, seed=0, metric="euclidean"):
+        """Store a 2D UMAP of the features used for clustering, without labels.
+
+        Recompute only when explicitly called. Cluster assignments, feature
+        matrices and scores are unchanged; plotting reuses these coordinates.
+        """
+        import numpy as np
+
+        if self.scaled_matrix is None:
+            raise ValueError("This result has no feature matrix used for clustering.")
+        x = np.asarray(self.scaled_matrix, dtype=float)
+        if x.ndim != 2 or len(x) < 4 or x.shape[1] == 0 or not np.isfinite(x).all():
+            raise ValueError("UMAP needs at least four complete, finite feature vectors.")
+        if len(x) != len(self.matrix):
+            raise ValueError("The clustering feature matrix must align with the result rows.")
+        if not isinstance(n_neighbors, int) or not 2 <= n_neighbors < len(x):
+            raise ValueError(f"n_neighbors must be between 2 and {len(x) - 1}.")
+        if not 0 <= min_dist <= 1:
+            raise ValueError("min_dist must be between 0 and 1.")
+        try:
+            from umap import UMAP
+        except ImportError as error:
+            raise ImportError("Install umap-learn to use result.compute_umap().") from error
+
+        settings = {
+            "n_components": 2, "n_neighbors": n_neighbors,
+            "min_dist": min_dist, "metric": metric,
+            "random_state": seed, "n_jobs": 1,
+        }
+        embedding = UMAP(**settings).fit_transform(x)
+        self.umap_embedding = embedding
+        self.umap_settings = settings
+        return embedding
+
 
     def summary(self):
         """

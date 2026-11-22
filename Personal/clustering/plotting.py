@@ -556,6 +556,67 @@ def _selected_neuron_groups(result, top_n=None, min_size=1):
     return groups
 
 
+def plot_umap(
+    result, colour_by="class", top_n=None, min_size=1, figsize=None, title=None,
+):
+    """Colour stored UMAP coordinates by known classes or discovered groups.
+
+    Never fits UMAP. Group selection/naming matches the other group plots;
+    filtered-out neurons and noise remain visible in grey.
+    """
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    if result is None or getattr(result, "umap_embedding", None) is None:
+        raise ValueError("Call result.compute_umap() before plotting.")
+    if colour_by not in ("class", "group"):
+        raise ValueError("colour_by must be 'class' or 'group'.")
+    coordinates = np.asarray(result.umap_embedding)
+    n = len(result.matrix)
+    if coordinates.shape != (n, 2) or not np.isfinite(coordinates).all():
+        raise ValueError("Stored UMAP coordinates must align with the result rows.")
+    if len(result.vector_metadata) != n:
+        raise ValueError("Neuron metadata must align with the result rows.")
+
+    palette = [
+        "#1f77b4", "#2ca02c", "#d62728", "#9467bd", "#8c564b",
+        "#e377c2", "#ff7f0e", "#7f7f7f", "#bcbd22", "#17becf",
+    ]
+    if colour_by == "class":
+        classes = [row.get("Cell_Type", "Unknown") for row in result.vector_metadata]
+        names = [name for name in ("EXC", "PV", "VIP", "SST") if name in classes]
+        names += sorted(set(classes) - set(names))
+        colours = {"EXC": "black", "PV": "red", "VIP": "blue", "SST": "orange"}
+        groups = [(name, [i for i, value in enumerate(classes) if value == name],
+                   colours.get(name, "#7f7f7f")) for name in names]
+    else:
+        selected = _selected_neuron_groups(result, top_n, min_size)
+        ordinary = [(name, members) for name, members in selected if name != "Noise"]
+        if len(ordinary) > len(palette):
+            import seaborn as sns
+            palette += sns.color_palette("husl", n_colors=len(ordinary) - len(palette))
+        groups = [(name, members, palette[i]) for i, (name, members) in enumerate(ordinary)]
+        shown = {i for _, members in selected for i in members}
+        omitted = [i for i in range(n) if i not in shown]
+        grey_groups = [(name, members, "#bdbdbd") for name, members in selected if name == "Noise"]
+        if omitted:
+            grey_groups.append(("Not shown", omitted, "#bdbdbd"))
+        groups = grey_groups + groups
+
+    fig, ax = plt.subplots(figsize=figsize or (6.5, 5.5), constrained_layout=True)
+    for name, members, colour in groups:
+        ax.scatter(coordinates[members, 0], coordinates[members, 1],
+                   c=[colour], s=36, alpha=0.85, edgecolors="white", linewidths=0.3,
+                   label=f"{name} (n={len(members)})")
+    ax.set_xlabel("UMAP 1")
+    ax.set_ylabel("UMAP 2")
+    ax.set_title(title or ("UMAP by known cell class" if colour_by == "class" else "UMAP by group"))
+    ax.legend(loc="best", fontsize=9)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    return fig, ax
+
+
 def _neuron_feature_columns(result, features=None):
     """Resolve matrix columns; the default layout matches the Part 1 adapter."""
     names = result.vector_field_names
