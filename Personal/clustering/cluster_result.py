@@ -71,6 +71,203 @@ class ClusterResult:
         return embedding
 
 
+    def select_groups(self, top_n=None, min_size=1):
+        """Return the same named groups used by all group plots, largest first."""
+        if min_size < 1 or (top_n is not None and top_n < 1):
+            raise ValueError("min_size and top_n must be positive.")
+        if self.consensus_matrix is not None:
+            # Match the group numbering used by ClusterResult's filtered summaries.
+            groups = [
+                (f"G{i}", members)
+                for i, members in enumerate(self.select_stable_groups(top_n, min_size))
+            ]
+        elif self.cluster_labels is not None:
+            groups = [
+                (f"C{label}" if label != -1 else "Noise", [
+                    i for i, value in enumerate(self.cluster_labels) if value == label
+                ])
+                for label in sorted(set(self.cluster_labels))
+            ]
+            groups = sorted(
+                [(name, members) for name, members in groups if len(members) >= min_size],
+                key=lambda group: len(group[1]), reverse=True,
+            )
+            if top_n is not None:
+                groups = groups[:top_n]
+        else:
+            raise ValueError("The result has neither clustering labels nor consensus groups.")
+        if not groups:
+            raise ValueError("No groups match the selection.")
+        return groups
+
+    def metadata_summary(self, field, kind, top_n=None, min_size=1, cell_types=None):
+        """Summarize aligned metadata using existing group names and membership.
+
+        kind is 'numeric' or 'categorical'. Cell-type filtering happens after
+        group selection and never renames or reclusters groups. Missing/nonfinite
+        values are counted and omitted from calculations, not from clustering.
+        Returned values and dictionaries use native Python containers.
+        """
+        import numpy as np
+
+        if kind not in ("numeric", "categorical"):
+            raise ValueError("kind must be 'numeric' or 'categorical'.")
+        if len(self.vector_metadata) != len(self.matrix):
+            raise ValueError("Neuron metadata must align with feature rows.")
+        if not any(field in row for row in self.vector_metadata):
+            raise ValueError(f"Metadata field {field!r} is not available.")
+        requested = None
+        if cell_types is not None:
+            requested = {cell_types} if isinstance(cell_types, str) else set(cell_types)
+            available = {row.get("Cell_Type") for row in self.vector_metadata}
+            if not requested or requested - available:
+                raise ValueError(f"Select cell types from {sorted(available, key=str)}.")
+
+        groups = []
+        for name, members in self.select_groups(top_n, min_size):
+            if requested is not None:
+                members = [i for i in members if self.vector_metadata[i].get("Cell_Type") in requested]
+            values = []
+            for i in members:
+                value = self.vector_metadata[i].get(field)
+                if value is None or str(value).strip() in ("", "<NA>"):
+                    continue
+                if kind == "numeric":
+                    try:
+                        value = float(value)
+                    except (TypeError, ValueError) as error:
+                        raise ValueError(f"{field!r} contains nonnumeric value {value!r}.") from error
+                    if not math.isfinite(value):
+                        continue
+                else:
+                    # Categorical NaN values are missing, rather than a category.
+                    try:
+                        if not math.isfinite(float(value)):
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                    value = str(value)
+                values.append(value)
+            group = {
+                "group": name, "n": len(members), "valid": len(values),
+                "missing": len(members) - len(values), "values": values,
+            }
+            if kind == "numeric":
+                group.update({key: None for key in ("mean", "sd", "median", "q1", "q3")})
+                if values:
+                    q1, median, q3 = np.percentile(values, [25, 50, 75])
+                    group.update(mean=float(np.mean(values)), median=float(median),
+                                 q1=float(q1), q3=float(q3),
+                                 sd=float(np.std(values, ddof=1)) if len(values) > 1 else None)
+            else:
+                group["counts"] = dict(Counter(values))
+                group["proportions"] = {key: count / len(values) for key, count in group["counts"].items()}
+            groups.append(group)
+        return {"field": field, "kind": kind, "groups": groups,
+                "cell_types": sorted(requested) if requested is not None else None}
+
+    def test_metadata_association(
+        self, field, kind, top_n=None, min_size=1, cell_types=None,
+        resamples=9999, seed=0,
+    ):
+        """Overall group association, assuming independent neurons.
+
+        Numeric: Kruskal-Wallis, requiring five valid values per nonempty group.
+        Categorical: Pearson chi-square, with Monte Carlo p-value when any
+        expected count is below five. Effect sizes are eta-squared H (numeric)
+        and Cramer's V (categorical). P-values are not multiplicity-adjusted.
+        Empty groups are explicitly reported; no nonempty groups are dropped.
+        """
+        import numpy as np
+        from scipy.stats import MonteCarloMethod, chi2_contingency, kruskal
+
+        summary = self.metadata_summary(field, kind, top_n, min_size, cell_types)
+        groups = [group for group in summary["groups"] if group["valid"]]
+        output = {
+            "field": field, "kind": kind,
+            "groups": [group["group"] for group in groups],
+            "counts": {group["group"]: group["valid"] for group in summary["groups"]},
+            "missing": {group["group"]: group["missing"] for group in summary["groups"]},
+            "excluded_empty_groups": [group["group"] for group in summary["groups"] if not group["valid"]],
+            "n": sum(group["valid"] for group in groups),
+            "test": None, "statistic": None, "p_value": None,
+            "effect_size": None, "effect_name": None, "reason": None,
+        }
+        if len(groups) < 2:
+            output["reason"] = "Need at least two groups with valid metadata."
+            return output
+        if kind == "numeric":
+            if any(group["valid"] < 5 for group in groups):
+                output["reason"] = "Kruskal-Wallis requires at least five valid values in each group."
+                return output
+            values = [group["values"] for group in groups]
+            if len({value for group in values for value in group}) == 1:
+                statistic, p_value = 0.0, 1.0
+            else:
+                test = kruskal(*values)
+                statistic, p_value = float(test.statistic), float(test.pvalue)
+            effect = max(0.0, (statistic - len(groups) + 1) / (output["n"] - len(groups)))
+            output.update(test="Kruskal-Wallis", statistic=statistic, p_value=p_value,
+                          effect_size=effect, effect_name="eta_squared_H")
+        else:
+            categories = sorted({value for group in groups for value in group["values"]})
+            if len(categories) < 2:
+                output["reason"] = "Need at least two observed metadata categories."
+                return output
+            table = [[group["counts"].get(category, 0) for category in categories] for group in groups]
+            test = chi2_contingency(table, correction=False)
+            resampled = bool((test.expected_freq < 5).any())
+            if resampled:
+                if not isinstance(resamples, int) or resamples < 1:
+                    raise ValueError("resamples must be a positive integer.")
+                test = chi2_contingency(
+                    table, correction=False,
+                    method=MonteCarloMethod(n_resamples=resamples, rng=np.random.default_rng(seed)),
+                )
+            effect = math.sqrt(float(test.statistic) / (output["n"] * min(len(groups) - 1, len(categories) - 1)))
+            output.update(test="Chi-square (Monte Carlo)" if resampled else "Chi-square",
+                          statistic=float(test.statistic), p_value=float(test.pvalue),
+                          effect_size=effect, effect_name="cramers_v", categories=categories,
+                          table=table, resamples=resamples if resampled else None,
+                          seed=seed if resampled else None)
+        return output
+
+    def print_metadata_summary(
+        self, field, kind, top_n=None, min_size=1, cell_types=None,
+        test=False, resamples=9999, seed=0,
+    ):
+        """Print a native-text metadata table and, optionally, the overall test."""
+        summary = self.metadata_summary(field, kind, top_n, min_size, cell_types)
+        def number(value):
+            return "-" if value is None else f"{value:.3g}"
+        headers = ["Group", "N", "Valid", "Missing"]
+        headers += ["Mean ± SD", "Median", "Q1", "Q3"] if kind == "numeric" else ["Category counts (valid %)"]
+        rows = []
+        for group in summary["groups"]:
+            row = [group["group"], str(group["n"]), str(group["valid"]), str(group["missing"])]
+            if kind == "numeric":
+                row += [f"{number(group['mean'])} ± {number(group['sd'])}",
+                        number(group["median"]), number(group["q1"]), number(group["q3"])]
+            else:
+                row += [", ".join(f"{key}: {value} ({group['proportions'][key]:.0%})"
+                                  for key, value in sorted(group["counts"].items())) or "-"]
+            rows.append(row)
+        widths = [max(len(row[i]) for row in [headers, *rows]) for i in range(len(headers))]
+        print(field)
+        print(" | ".join(value.ljust(width) for value, width in zip(headers, widths)))
+        print("-+-".join("-" * width for width in widths))
+        for row in rows:
+            print(" | ".join(value.ljust(width) for value, width in zip(row, widths)))
+        if test:
+            comparison = self.test_metadata_association(field, kind, top_n, min_size, cell_types, resamples, seed)
+            if comparison["reason"]:
+                print(f"Test not run: {comparison['reason']}")
+            else:
+                print(f"{comparison['test']}: statistic={comparison['statistic']:.4g}, "
+                      f"p={comparison['p_value']:.4g}; {comparison['effect_name']}={comparison['effect_size']:.3g}")
+            if comparison["excluded_empty_groups"]:
+                print("No valid metadata: " + ", ".join(comparison["excluded_empty_groups"]))
+
     def summary(self):
         """
         Return a per-cluster summary for the current labels.

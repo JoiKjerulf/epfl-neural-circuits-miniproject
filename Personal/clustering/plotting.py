@@ -528,32 +528,88 @@ def _selected_neuron_groups(result, top_n=None, min_size=1):
     """Select cleaned-row indices without changing the clustering result."""
     if result is None:
         raise ValueError("Run clustering or consensus first.")
-    if min_size < 1 or (top_n is not None and top_n < 1):
-        raise ValueError("min_size and top_n must be positive.")
-    if result.consensus_matrix is not None:
-        # Match the group numbering used by ClusterResult's filtered summaries.
-        groups = [
-            (f"G{i}", members)
-            for i, members in enumerate(result.select_stable_groups(top_n, min_size))
-        ]
-    elif result.cluster_labels is not None:
-        groups = [
-            (f"C{label}" if label != -1 else "Noise", [
-                i for i, value in enumerate(result.cluster_labels) if value == label
-            ])
-            for label in sorted(set(result.cluster_labels))
-        ]
-        groups = sorted(
-            [(name, members) for name, members in groups if len(members) >= min_size],
-            key=lambda group: len(group[1]), reverse=True,
-        )
-        if top_n is not None:
-            groups = groups[:top_n]
-    else:
-        raise ValueError("The result has neither clustering labels nor consensus groups.")
-    if not groups:
-        raise ValueError("No groups match the selection.")
-    return groups
+    return result.select_groups(top_n, min_size)
+
+
+def plot_group_metadata_distribution(
+    result, field, top_n=None, min_size=1, cell_types=None,
+    figsize=None, title=None, seed=0,
+):
+    """Boxplots and individual valid numeric metadata values for named groups."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    summary = result.metadata_summary(field, "numeric", top_n, min_size, cell_types)
+    groups = summary["groups"]
+    populated = [(i, group) for i, group in enumerate(groups) if group["valid"]]
+    if not populated:
+        raise ValueError("No valid numeric metadata in the selected groups.")
+    palette = [
+        "#1f77b4", "#2ca02c", "#d62728", "#9467bd", "#8c564b",
+        "#e377c2", "#ff7f0e", "#7f7f7f", "#bcbd22", "#17becf",
+    ]
+    if len(groups) > len(palette):
+        import seaborn as sns
+        palette += sns.color_palette("husl", n_colors=len(groups) - len(palette))
+    ordinary_names = [group["group"] for group in groups if group["group"] != "Noise"]
+    colours = {name: palette[i] for i, name in enumerate(ordinary_names)}
+    fig, ax = plt.subplots(figsize=figsize or (max(6, 0.8 * len(groups)), 4.8), constrained_layout=True)
+    boxes = ax.boxplot([group["values"] for _, group in populated],
+                       positions=[i for i, _ in populated], widths=0.55,
+                       patch_artist=True, showfliers=False, manage_ticks=False)
+    rng = np.random.default_rng(seed)
+    for box, (i, group) in zip(boxes["boxes"], populated):
+        colour = colours.get(group["group"], "#bdbdbd")
+        box.set_facecolor(colour)
+        box.set_alpha(0.3)
+        ax.scatter(i + rng.uniform(-0.16, 0.16, group["valid"]), group["values"],
+                   s=20, color=colour, alpha=0.7, edgecolors="white", linewidths=0.3)
+    ax.set_xticks(range(len(groups)), [f"{g['group']}\n(n={g['valid']})" for g in groups])
+    ax.set_xlabel("Group")
+    ax.set_ylabel(field)
+    ax.set_title(title or f"{field} by group")
+    ax.grid(axis="y", alpha=0.2)
+    return fig, ax
+
+
+def plot_group_metadata_composition(
+    result, field, top_n=None, min_size=1, cell_types=None,
+    normalize="group", figsize=None, title=None,
+):
+    """Categorical metadata counts/proportions among valid values per group."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    if normalize not in (None, "group"):
+        raise ValueError("normalize must be None or 'group'.")
+    summary = result.metadata_summary(field, "categorical", top_n, min_size, cell_types)
+    groups = summary["groups"]
+    categories = sorted({category for group in groups for category in group["counts"]})
+    if not categories:
+        raise ValueError("No valid categorical metadata in the selected groups.")
+    counts = np.asarray([[g["counts"].get(category, 0) for category in categories] for g in groups])
+    values = counts.astype(float)
+    if normalize == "group":
+        denominator = counts.sum(axis=1, keepdims=True)
+        values = np.divide(values, denominator, out=np.zeros_like(values), where=denominator > 0)
+    fig, ax = plt.subplots(figsize=figsize or (max(5, len(categories)), max(3, 0.65 * len(groups) + 2)),
+                           constrained_layout=True)
+    image = ax.imshow(values, cmap="Blues", aspect="auto", vmin=0,
+                      vmax=1 if normalize else max(1, int(counts.max())))
+    ax.set_xticks(range(len(categories)), categories)
+    ax.set_yticks(range(len(groups)), [f"{g['group']} (n={g['valid']})" for g in groups])
+    ax.set_xlabel(field)
+    ax.set_ylabel("Group")
+    ax.set_title(title or f"Group composition by {field}")
+    for i in range(len(groups)):
+        for j in range(len(categories)):
+            label = str(counts[i, j])
+            if normalize:
+                label += f"\n({values[i, j]:.0%})" if groups[i]["valid"] else "\n(-)"
+            ax.text(j, i, label, ha="center", va="center",
+                    color="white" if values[i, j] > image.norm.vmax * 0.55 else "black")
+    fig.colorbar(image, ax=ax, label="Proportion of valid values" if normalize else "Neuron count")
+    return fig, ax
 
 
 def plot_umap(
