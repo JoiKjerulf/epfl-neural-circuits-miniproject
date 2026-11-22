@@ -172,7 +172,30 @@ class ClusterResult:
         """
     
 
-    def score_against_classes():
+    def score_against_classes(self):
+        """Return ARI against Cell_Type using every neuron in this result.
+
+        Consensus results use all stable groups, including small/singleton
+        groups. Display filters such as top_n do not affect the score.
+        Single-run results use their existing cluster labels.
         """
-        Obtain ARI against known classes.
-        """
+        from sklearn.metrics import adjusted_rand_score
+
+        if len(self.vector_metadata) != len(self.matrix):
+            raise ValueError("Neuron metadata must be aligned to the matrix.")
+        if self.consensus_matrix is not None:
+            labels = [None] * len(self.matrix)
+            for group_id, members in enumerate(self.stable_groups):
+                for index in members:
+                    if labels[index] is not None:
+                        raise ValueError("A neuron belongs to more than one stable group.")
+                    labels[index] = group_id
+            if any(label is None for label in labels):
+                raise ValueError("Stable groups must assign every neuron before computing full-data ARI.")
+        elif self.cluster_labels is not None:
+            labels = self.cluster_labels
+        else:
+            raise ValueError("This result has no group assignments to score.")
+
+        truth = [row["Cell_Type"] for row in self.vector_metadata]
+        return float(adjusted_rand_score(truth, labels))

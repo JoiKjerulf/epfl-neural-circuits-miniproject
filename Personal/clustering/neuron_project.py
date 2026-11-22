@@ -107,6 +107,16 @@ class NeuronProject:
             representatives[k] = result
         return representatives
 
+    def evaluate_consensus_class_recovery(
+        self, method, k_range=range(2, 9), runs=50, seed=0, threshold=0.9,
+    ):
+        """Sweep consensus ARIs against known classes without replacing self.result."""
+        clusterer = Clusterer(method=method, seed=seed)
+        return clusterer.evaluate_consensus_class_recovery(
+            self.matrix, self.vector_metadata_matrix,
+            ks=k_range, runs=runs, threshold=threshold,
+        )
+
     def consensus(self, method, k, runs):
         """"""
         clusterer = Clusterer(method=method, k=k)

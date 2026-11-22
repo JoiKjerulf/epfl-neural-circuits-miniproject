@@ -243,11 +243,12 @@ def plot_k_evaluation(rows, title=None, figsize=None):
 
 
 
-def plot_class_recovery(rows, title=None, figsize=None):
+def plot_class_recovery(rows, title=None, figsize=None, consensus_scores=None):
     """Plot mean ARI against known classes, with ±SD shading across runs.
 
     Takes the dictionaries returned by evaluate_class_recovery(). Styling
     matches plot_k_evaluation(); this is not pairwise agreement between runs.
+    consensus_scores optionally maps requested k to a final consensus ARI.
     """
     import matplotlib.pyplot as plt
 
@@ -268,7 +269,8 @@ def plot_class_recovery(rows, title=None, figsize=None):
     ax.set_ylabel("ARI")
     ax.set_xticks(ks)
     ax.grid(axis="y", alpha=0.25)
-    ax.plot(ks, means, color=colour, marker="o", linewidth=2)
+    ax.plot(ks, means, color=colour, marker="o", linewidth=2,
+            label="Individual runs (mean ± SD)")
 
     fill_ks, lower, upper = [], [], []
     for k, mean, std in zip(ks, means, stds):
@@ -279,6 +281,13 @@ def plot_class_recovery(rows, title=None, figsize=None):
         upper.append(mean + std)
     if fill_ks:
         ax.fill_between(fill_ks, lower, upper, color=colour, alpha=0.20)
+
+    if consensus_scores:
+        consensus_ks = sorted(consensus_scores)
+        ax.plot(consensus_ks, [consensus_scores[k] for k in consensus_ks],
+                color="#1f77b4", marker="s", linewidth=2,
+                label="Consensus stable groups")
+        ax.legend(loc="best")
 
     fig.suptitle(title if title is not None else f"Class recovery: {method}")
     return fig, ax

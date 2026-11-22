@@ -297,6 +297,25 @@ class Clusterer:
             })
         return results
 
+    def evaluate_consensus_class_recovery(
+        self, matrix, rows, ks=range(2, 9), runs=50, threshold=0.9,
+    ):
+        """Return requested k -> full-data ARI for one consensus result per k.
+
+        Reuses consensus construction and ClusterResult.score_against_classes(),
+        including every stable group. rows must contain aligned Cell_Type values.
+        The current Clusterer's configuration is not modified.
+        """
+        scores = {}
+        for k in ks:
+            clusterer = Clusterer(
+                method=self.method, k=k, scale=self.scale,
+                seed=self.seed, **self.options,
+            )
+            result = clusterer.consensus(matrix, rows, runs=runs, threshold=threshold)
+            scores[int(k)] = result.score_against_classes()
+        return scores
+
     def _scaled(self, x):
         """
         Uses StandardScaler to scale the input to a mean of 0 and stddev 1
