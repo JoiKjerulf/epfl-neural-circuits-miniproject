@@ -558,25 +558,46 @@ def _selected_neuron_groups(result, top_n=None, min_size=1):
 
 def plot_umap(
     result, colour_by="class", top_n=None, min_size=1, figsize=None, title=None,
+    reference=None,
 ):
     """Colour stored UMAP coordinates by known classes or discovered groups.
 
     Never fits UMAP. Group selection/naming matches the other group plots;
     filtered-out neurons and noise remain visible in grey.
+    With reference, match neurons by Cell_Name and use its stored coordinates
+    and full-map axis limits, while retaining result's classes/group labels.
     """
     import matplotlib.pyplot as plt
     import numpy as np
 
-    if result is None or getattr(result, "umap_embedding", None) is None:
-        raise ValueError("Call result.compute_umap() before plotting.")
+    source = result if reference is None else reference
+    if result is None:
+        raise ValueError("A clustering result is required.")
+    if getattr(source, "umap_embedding", None) is None:
+        target = "result" if reference is None else "reference"
+        raise ValueError(f"Call {target}.compute_umap() before plotting.")
     if colour_by not in ("class", "group"):
         raise ValueError("colour_by must be 'class' or 'group'.")
-    coordinates = np.asarray(result.umap_embedding)
+    coordinates = np.asarray(source.umap_embedding)
     n = len(result.matrix)
-    if coordinates.shape != (n, 2) or not np.isfinite(coordinates).all():
+    if coordinates.shape != (len(source.matrix), 2) or not np.isfinite(coordinates).all():
         raise ValueError("Stored UMAP coordinates must align with the result rows.")
     if len(result.vector_metadata) != n:
         raise ValueError("Neuron metadata must align with the result rows.")
+    if reference is not None:
+        if len(reference.vector_metadata) != len(reference.matrix):
+            raise ValueError("Reference metadata must align with its feature rows.")
+        result_ids = [row.get("Cell_Name") for row in result.vector_metadata]
+        reference_ids = [row.get("Cell_Name") for row in reference.vector_metadata]
+        for ids in (result_ids, reference_ids):
+            if any(name is None for name in ids) or len(set(ids)) != len(ids):
+                raise ValueError("Reference matching requires unique Cell_Name values in both results.")
+        reference_positions = {name: i for i, name in enumerate(reference_ids)}
+        missing = [name for name in result_ids if name not in reference_positions]
+        if missing:
+            raise ValueError(f"Result neurons are missing from the reference: {missing[:3]}.")
+        reference_coordinates = coordinates
+        coordinates = coordinates[[reference_positions[name] for name in result_ids]]
 
     palette = [
         "#1f77b4", "#2ca02c", "#d62728", "#9467bd", "#8c564b",
@@ -608,6 +629,10 @@ def plot_umap(
         ax.scatter(coordinates[members, 0], coordinates[members, 1],
                    c=[colour], s=36, alpha=0.85, edgecolors="white", linewidths=0.3,
                    label=f"{name} (n={len(members)})")
+    if reference is not None:
+        # Include the full reference extent without drawing its other neurons.
+        ax.update_datalim(reference_coordinates)
+        ax.autoscale_view()
     ax.set_xlabel("UMAP 1")
     ax.set_ylabel("UMAP 2")
     ax.set_title(title or ("UMAP by known cell class" if colour_by == "class" else "UMAP by group"))
