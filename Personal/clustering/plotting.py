@@ -362,154 +362,155 @@ def plot_consensus_matrix(result, threshold=None, order_by_stable_groups=True, t
 
 
 
-    def plot_hierarchical_dendrogram(
-        matrix,
-        linkage_method="ward",
-        scale=True,
-        cut_k=None,
-        max_leaves=40,
-        restrict_to_diary_complete_cases=False,
-    ):
-        import matplotlib.pyplot as plt
-        import numpy as np
-        from scipy.cluster.hierarchy import dendrogram, fcluster, linkage
-        from sklearn.preprocessing import StandardScaler
+def plot_hierarchical_dendrogram(
+    matrix,
+    linkage_method="ward",
+    scale=True,
+    cut_k=None,
+    max_leaves=40,
+    title=None,
+    figsize=None,
+):
+    """Plot the sleep-project merge tree for complete neuron feature vectors.
 
-        # analysis = self._analysis_inputs(
-        #     restrict_to_diary_complete_cases=restrict_to_diary_complete_cases,
-        # )
-        # clean_matrix, clean_rows, clean_positions = clean_numeric_rows(
-        #     analysis["matrix"],
-        #     analysis["metadata"],
-        # )
-        # n = len(clean_matrix)
-        if n < 2:
-            raise ValueError("Need at least two complete vectors to draw a dendrogram.")
+    Uses the same Ward/scaling defaults as hierarchical clustering. Leaf labels
+    show neuron counts in each displayed subtree; returns (figure, axes, linkage).
+    """
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from scipy.cluster.hierarchy import dendrogram, fcluster, linkage
+    from sklearn.preprocessing import StandardScaler
+    from clustering_helper_functions import clean_numeric_rows
 
-        x = np.asarray(clean_matrix, dtype=float)
-        if scale:
-            x = StandardScaler().fit_transform(x)
+    clean_matrix, _, _ = clean_numeric_rows(matrix)
+    n = len(clean_matrix)
+    if n < 2:
+        raise ValueError("Need at least two complete vectors to draw a dendrogram.")
 
-        # Build the full hierarchical merge tree.
-        Z = linkage(x, method=linkage_method)
+    x = np.asarray(clean_matrix, dtype=float)
+    if scale:
+        x = StandardScaler().fit_transform(x)
 
-        cut_height = None
-        if cut_k is not None:
-            if not (2 <= cut_k <= n):
-                raise ValueError(f"cut_k must be between 2 and {n}.")
+    # Build the full hierarchical merge tree.
+    Z = linkage(x, method=linkage_method)
 
-            # Place the cut between merge heights rather than directly on a branch.
-            upper = Z[n - cut_k, 2]                 # merge that would reduce k to k-1
-            lower = 0.0 if cut_k == n else Z[n - cut_k - 1, 2]
-            cut_height = 0.5 * (lower + upper)
+    cut_height = None
+    if cut_k is not None:
+        if not (2 <= cut_k <= n):
+            raise ValueError(f"cut_k must be between 2 and {n}.")
 
-        fig, ax = plt.subplots(figsize=(12, 6))
+        # Place the cut between merge heights rather than directly on a branch.
+        upper = Z[n - cut_k, 2]                 # merge that would reduce k to k-1
+        lower = 0.0 if cut_k == n else Z[n - cut_k - 1, 2]
+        cut_height = 0.5 * (lower + upper)
 
-        project_palette = [
-            "#1f77b4",
-            "#2ca02c",
-            "#d62728",
-            "#9467bd",
-            "#8c564b",
-            "#e377c2",
-            "#ff7f0e",
-            "#7f7f7f",
-            "#bcbd22",
-            "#17becf",
-        ]
-        trunk_color = "#6f6f6f"
-        link_color_func = None
+    fig, ax = plt.subplots(figsize=figsize or (12, 6))
 
-        if cut_k is not None:
-            cut_labels = [int(label) for label in fcluster(Z, t=cut_k, criterion="maxclust")]
-            cluster_sizes = {}
-            for label in cut_labels:
-                cluster_sizes[label] = cluster_sizes.get(label, 0) + 1
+    project_palette = [
+        "#1f77b4",
+        "#2ca02c",
+        "#d62728",
+        "#9467bd",
+        "#8c564b",
+        "#e377c2",
+        "#ff7f0e",
+        "#7f7f7f",
+        "#bcbd22",
+        "#17becf",
+    ]
+    trunk_color = "#6f6f6f"
+    link_color_func = None
 
-            ordered_cluster_labels = [
-                label
-                for label, _size in sorted(
-                    cluster_sizes.items(),
-                    key=lambda item: (-item[1], item[0]),
-                )
-            ]
-            cluster_color_by_label = {
-                label: project_palette[index % len(project_palette)]
-                for index, label in enumerate(ordered_cluster_labels)
-            }
+    if cut_k is not None:
+        cut_labels = [int(label) for label in fcluster(Z, t=cut_k, criterion="maxclust")]
+        cluster_sizes = {}
+        for label in cut_labels:
+            cluster_sizes[label] = cluster_sizes.get(label, 0) + 1
 
-            subtree_cluster_cache = {}
-
-            def subtree_cluster_label(node_id):
-                node_id = int(node_id)
-                cached = subtree_cluster_cache.get(node_id)
-                if cached is not None or node_id in subtree_cluster_cache:
-                    return cached
-
-                if node_id < n:
-                    label = cut_labels[node_id]
-                else:
-                    row_index = node_id - n
-                    left_child = int(Z[row_index, 0])
-                    right_child = int(Z[row_index, 1])
-                    left_label = subtree_cluster_label(left_child)
-                    right_label = subtree_cluster_label(right_child)
-                    label = left_label if left_label is not None and left_label == right_label else None
-
-                subtree_cluster_cache[node_id] = label
-                return label
-
-            def link_color_func(node_id):
-                cluster_label = subtree_cluster_label(node_id)
-                if cluster_label is None:
-                    return trunk_color
-                return cluster_color_by_label.get(cluster_label, trunk_color)
-
-        d = dendrogram(
-            Z,
-            ax=ax,
-            orientation="top",
-            truncate_mode="lastp",
-            p=max_leaves,
-            show_contracted=True,
-            leaf_rotation=90,
-            leaf_font_size=8,
-            distance_sort="ascending",
-            color_threshold=cut_height if cut_height is not None else None,
-            above_threshold_color=trunk_color,
-            link_color_func=link_color_func,
-        )
-
-        # Replace the default mixed labels with consistent subtree-size labels.
-        # Singleton original observations become (1), while collapsed internal
-        # nodes become (size of subtree).
-        labels = []
-        for leaf_id in d["leaves"]:
-            if leaf_id < n:
-                labels.append("1")
-            else:
-                labels.append(f"{int(Z[leaf_id - n, 3])}")
-
-        ax.set_xticklabels(labels, rotation=90)
-
-        if cut_height is not None:
-            ax.axhline(
-                cut_height,
-                color="crimson",
-                linestyle="--",
-                linewidth=1.5,
-                label=f"Cut for k = {cut_k}",
+        ordered_cluster_labels = [
+            label
+            for label, _size in sorted(
+                cluster_sizes.items(),
+                key=lambda item: (-item[1], item[0]),
             )
-            ax.legend(loc="upper right")
+        ]
+        cluster_color_by_label = {
+            label: project_palette[index % len(project_palette)]
+            for index, label in enumerate(ordered_cluster_labels)
+        }
 
-        ax.set_title(f"Hierarchical clustering dendrogram using {linkage_method}")
-        # ax.set_xlabel("Collapsed branches (labels show number of sleep recordings)")
-        ax.set_ylabel("Merge distance")
-        ax.grid(axis="y", alpha=0.2)
+        subtree_cluster_cache = {}
 
-        plt.tight_layout()
-        plt.show()
-        return fig, ax, Z
+        def subtree_cluster_label(node_id):
+            node_id = int(node_id)
+            cached = subtree_cluster_cache.get(node_id)
+            if cached is not None or node_id in subtree_cluster_cache:
+                return cached
+
+            if node_id < n:
+                label = cut_labels[node_id]
+            else:
+                row_index = node_id - n
+                left_child = int(Z[row_index, 0])
+                right_child = int(Z[row_index, 1])
+                left_label = subtree_cluster_label(left_child)
+                right_label = subtree_cluster_label(right_child)
+                label = left_label if left_label is not None and left_label == right_label else None
+
+            subtree_cluster_cache[node_id] = label
+            return label
+
+        def link_color_func(node_id):
+            cluster_label = subtree_cluster_label(node_id)
+            if cluster_label is None:
+                return trunk_color
+            return cluster_color_by_label.get(cluster_label, trunk_color)
+
+    d = dendrogram(
+        Z,
+        ax=ax,
+        orientation="top",
+        truncate_mode="lastp",
+        p=max_leaves,
+        show_contracted=True,
+        leaf_rotation=90,
+        leaf_font_size=8,
+        distance_sort="ascending",
+        color_threshold=cut_height if cut_height is not None else None,
+        above_threshold_color=trunk_color,
+        link_color_func=link_color_func,
+    )
+
+    # Replace the default mixed labels with consistent subtree-size labels.
+    # Singleton original observations become (1), while collapsed internal
+    # nodes become (size of subtree).
+    labels = []
+    for leaf_id in d["leaves"]:
+        if leaf_id < n:
+            labels.append("1")
+        else:
+            labels.append(f"{int(Z[leaf_id - n, 3])}")
+
+    ax.set_xticklabels(labels, rotation=90)
+
+    if cut_height is not None:
+        ax.axhline(
+            cut_height,
+            color="crimson",
+            linestyle="--",
+            linewidth=1.5,
+            label=f"Cut for k = {cut_k}",
+        )
+        ax.legend(loc="upper right")
+
+    ax.set_title(title if title is not None else f"Hierarchical clustering dendrogram using {linkage_method}")
+    ax.set_xlabel("Neurons per displayed subtree")
+    ax.set_ylabel("Merge distance")
+    ax.grid(axis="y", alpha=0.2)
+
+    plt.tight_layout()
+    plt.show()
+    return fig, ax, Z
 
 
 _NEURON_FEATURE_LABELS = {

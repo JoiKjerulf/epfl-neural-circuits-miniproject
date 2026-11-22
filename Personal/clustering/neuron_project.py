@@ -36,6 +36,39 @@ class NeuronProject:
 
     
 
+    def subset(self, cell_types):
+        """Return an independent project containing only the requested cell types.
+
+        Feature rows and metadata retain their order and alignment. Clustering
+        then fits its scaler to this subset; the original project is unchanged.
+        """
+        from copy import deepcopy
+
+        if isinstance(cell_types, str):
+            cell_types = [cell_types]
+        cell_types = set(cell_types)
+        if len(self.matrix) != len(self.vector_metadata_matrix):
+            raise ValueError("Feature rows and neuron metadata must be aligned.")
+        available = {row["Cell_Type"] for row in self.vector_metadata_matrix}
+        unknown = cell_types - available
+        if unknown:
+            raise ValueError(f"Unknown cell types: {sorted(unknown)}.")
+        positions = [
+            i for i, row in enumerate(self.vector_metadata_matrix)
+            if row["Cell_Type"] in cell_types
+        ]
+        if not positions:
+            raise ValueError("No neurons match the requested cell types.")
+        project = NeuronProject()
+        project.feature_names = list(self.feature_names)
+        project.matrix = deepcopy([self.matrix[i] for i in positions])
+        project.vector_metadata_matrix = deepcopy([
+            self.vector_metadata_matrix[i] for i in positions
+        ])
+        if not self.data.empty:
+            project.data = self.data.iloc[positions].copy().reset_index(drop=True)
+        return project
+
     def cluster(self, method, k, seed=0):
         
         clusterer = Clusterer(method=method, k=k, seed=seed)

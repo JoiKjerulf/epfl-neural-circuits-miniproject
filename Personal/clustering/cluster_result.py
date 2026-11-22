@@ -1,4 +1,5 @@
 import math
+from collections import Counter
 
 from clustering_helper_functions import summarize_labels, summarize_stable_groups
 
@@ -9,6 +10,17 @@ class ClusterResult:
         self.matrix = matrix
         self.vector_metadata = rows
         self.cluster_labels = None if labels is None else [int(label) for label in labels]
+        if self.cluster_labels is not None:
+            # Name ordinary clusters by descending size. Counter preserves first
+            # occurrence, so equal-sized clusters follow first-neuron order.
+            # Keep DBSCAN's noise label separate from numbered clusters.
+            counts = Counter(label for label in self.cluster_labels if label != -1)
+            ordered_labels = sorted(counts, key=counts.get, reverse=True)
+            label_map = {label: rank for rank, label in enumerate(ordered_labels)}
+            self.cluster_labels = [
+                label_map[label] if label != -1 else -1
+                for label in self.cluster_labels
+            ]
         self.clean_positions = [] if clean_positions is None else clean_positions
         self.scaled_matrix = scaled_matrix
         self.vector_field_names = None
