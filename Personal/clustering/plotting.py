@@ -248,7 +248,9 @@ def plot_class_recovery(rows, title=None, figsize=None, consensus_scores=None):
 
     Takes the dictionaries returned by evaluate_class_recovery(). Styling
     matches plot_k_evaluation(); this is not pairwise agreement between runs.
-    consensus_scores optionally maps requested k to a final consensus ARI.
+    consensus_scores maps k to seed-batch statistics (or a legacy single ARI).
+    Stars mark one-sided paired t-test p < 0.05 after Holm correction across k;
+    the test compares consensus with the mean of its own constituent runs.
     """
     import matplotlib.pyplot as plt
 
@@ -284,9 +286,26 @@ def plot_class_recovery(rows, title=None, figsize=None, consensus_scores=None):
 
     if consensus_scores:
         consensus_ks = sorted(consensus_scores)
-        ax.plot(consensus_ks, [consensus_scores[k] for k in consensus_ks],
+        values = [consensus_scores[k] for k in consensus_ks]
+        consensus_means = [v["consensus_ari_mean"] if isinstance(v, dict) else v for v in values]
+        consensus_stds = [v["consensus_ari_std"] if isinstance(v, dict) else 0 for v in values]
+        batched = any(isinstance(v, dict) and v["batches"] > 1 for v in values)
+        ax.plot(consensus_ks, consensus_means,
                 color="#1f77b4", marker="s", linewidth=2,
-                label="Consensus stable groups")
+                label="Consensus (mean ± SD)" if batched else "Consensus stable groups")
+        if batched:
+            ax.fill_between(
+                consensus_ks,
+                [m - s for m, s in zip(consensus_means, consensus_stds)],
+                [m + s for m, s in zip(consensus_means, consensus_stds)],
+                color="#1f77b4", alpha=0.20,
+            )
+            for k, mean, std, value in zip(consensus_ks, consensus_means, consensus_stds, values):
+                if isinstance(value, dict) and value["significant"]:
+                    ax.annotate("*", (k, mean + std), xytext=(0, 4),
+                                textcoords="offset points", ha="center", color="#1f77b4")
+            ax.text(0.02, 0.02, "* Paired p < 0.05 (Holm-adjusted)",
+                    transform=ax.transAxes, fontsize=8)
         ax.legend(loc="best")
 
     fig.suptitle(title if title is not None else f"Class recovery: {method}")

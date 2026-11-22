@@ -298,22 +298,79 @@ class Clusterer:
         return results
 
     def evaluate_consensus_class_recovery(
-        self, matrix, rows, ks=range(2, 9), runs=50, threshold=0.9,
+        self, matrix, rows, ks=range(2, 9), runs=50, threshold=0.9, batches=30,
     ):
-        """Return requested k -> full-data ARI for one consensus result per k.
+        """Compare consensus with its own runs across disjoint seed batches.
 
-        Reuses consensus construction and ClusterResult.score_against_classes(),
-        including every stable group. rows must contain aligned Cell_Type values.
-        The current Clusterer's configuration is not modified.
+        Return k -> statistics dictionaries, including mean/population SD of
+        consensus ARI and the paired differences from constituent-run mean ARI.
+        A one-sided paired t-test asks whether consensus improves average ARI;
+        Holm adjustment controls testing across the requested ks. Batches are
+        the independent units. Inference concerns initialisations on this fixed
+        dataset, not variation across neurons. The t-test assumes approximately
+        normal batch differences or enough batches for a mean approximation.
+        With batches=1, report scores without significance testing.
         """
+        from scipy.stats import ttest_rel
+
+        if self.method not in ("kmeans", "gmm"):
+            raise ValueError("Seed-batch comparisons require kmeans or gmm.")
+        if not isinstance(batches, int) or batches < 1:
+            raise ValueError("batches must be a positive integer.")
+        if not isinstance(runs, int) or runs < 2:
+            raise ValueError("Each consensus batch needs at least two runs.")
+        ks = list(dict.fromkeys(ks))
         scores = {}
         for k in ks:
-            clusterer = Clusterer(
-                method=self.method, k=k, scale=self.scale,
-                seed=self.seed, **self.options,
-            )
-            result = clusterer.consensus(matrix, rows, runs=runs, threshold=threshold)
-            scores[int(k)] = result.score_against_classes()
+            consensus_aris, individual_means = [], []
+            for batch in range(batches):
+                # Each batch uses new seeds; batch zero reproduces the original
+                # single-consensus evaluation for these settings.
+                clusterer = Clusterer(
+                    method=self.method, k=k, scale=self.scale,
+                    seed=self.seed + batch * runs, **self.options,
+                )
+                result = clusterer.consensus(matrix, rows, runs=runs, threshold=threshold)
+                consensus_aris.append(result.score_against_classes())
+                truth = [row["Cell_Type"] for row in result.vector_metadata]
+                individual_means.append(float(np.mean([
+                    adjusted_rand_score(truth, labels)
+                    for labels in result.consensus_labels_runs
+                ])))
+
+            differences = np.asarray(consensus_aris) - np.asarray(individual_means)
+            p_value = None
+            if batches > 1:
+                # Avoid NaN when every batch produces the same difference.
+                if np.all(differences == differences[0]):
+                    p_value = 0.0 if differences[0] > 0 else 1.0
+                else:
+                    p_value = float(ttest_rel(
+                        consensus_aris, individual_means, alternative="greater",
+                    ).pvalue)
+            scores[int(k)] = {
+                "consensus_ari_values": consensus_aris,
+                "consensus_ari_mean": float(np.mean(consensus_aris)),
+                "consensus_ari_std": float(np.std(consensus_aris)),
+                "individual_batch_means": individual_means,
+                "mean_difference": float(np.mean(differences)),
+                "p_value": p_value,
+                "p_value_holm": None,
+                "significant": False,
+                "batches": batches, "runs": runs,
+                "seed": self.seed, "threshold": threshold,
+            }
+
+        # Holm adjustment also permits dependence between tests across k.
+        tested = sorted(
+            (k for k in scores if scores[k]["p_value"] is not None),
+            key=lambda k: scores[k]["p_value"],
+        )
+        adjusted = 0.0
+        for rank, k in enumerate(tested):
+            adjusted = max(adjusted, min(1.0, (len(tested) - rank) * scores[k]["p_value"]))
+            scores[k]["p_value_holm"] = adjusted
+            scores[k]["significant"] = adjusted < 0.05
         return scores
 
     def _scaled(self, x):
