@@ -558,7 +558,7 @@ def _selected_neuron_groups(result, top_n=None, min_size=1):
 
 def plot_umap(
     result, colour_by="class", top_n=None, min_size=1, figsize=None, title=None,
-    reference=None,
+    reference=None, cell_types=None,
 ):
     """Colour stored UMAP coordinates by known classes or discovered groups.
 
@@ -566,6 +566,8 @@ def plot_umap(
     filtered-out neurons and noise remain visible in grey.
     With reference, match neurons by Cell_Name and use its stored coordinates
     and full-map axis limits, while retaining result's classes/group labels.
+    cell_types hides other cell classes without changing group names, colours
+    or map limits. Legend counts describe the neurons actually displayed.
     """
     import matplotlib.pyplot as plt
     import numpy as np
@@ -584,6 +586,16 @@ def plot_umap(
         raise ValueError("Stored UMAP coordinates must align with the result rows.")
     if len(result.vector_metadata) != n:
         raise ValueError("Neuron metadata must align with the result rows.")
+    visible = None
+    if cell_types is not None:
+        requested = {cell_types} if isinstance(cell_types, str) else set(cell_types)
+        classes = [row.get("Cell_Type", "Unknown") for row in result.vector_metadata]
+        unknown = requested - set(classes)
+        if unknown:
+            raise ValueError(f"Unknown cell types: {sorted(unknown)}.")
+        visible = [cell_type in requested for cell_type in classes]
+        if not any(visible):
+            raise ValueError("No neurons match the requested cell types.")
     if reference is not None:
         if len(reference.vector_metadata) != len(reference.matrix):
             raise ValueError("Reference metadata must align with its feature rows.")
@@ -626,12 +638,16 @@ def plot_umap(
 
     fig, ax = plt.subplots(figsize=figsize or (6.5, 5.5), constrained_layout=True)
     for name, members, colour in groups:
+        if visible is not None:
+            members = [i for i in members if visible[i]]
+            if not members:
+                continue
         ax.scatter(coordinates[members, 0], coordinates[members, 1],
                    c=[colour], s=36, alpha=0.85, edgecolors="white", linewidths=0.3,
                    label=f"{name} (n={len(members)})")
-    if reference is not None:
-        # Include the full reference extent without drawing its other neurons.
-        ax.update_datalim(reference_coordinates)
+    if reference is not None or visible is not None:
+        # Preserve the full map extent while drawing only the selected neurons.
+        ax.update_datalim(reference_coordinates if reference is not None else coordinates)
         ax.autoscale_view()
     ax.set_xlabel("UMAP 1")
     ax.set_ylabel("UMAP 2")
