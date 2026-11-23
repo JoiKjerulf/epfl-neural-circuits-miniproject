@@ -2,13 +2,15 @@ import pandas as pd
 from clusterer import Clusterer
 from plotting import plot_k_evaluation
 
+PART1_FEATURE_NAMES = (
+    "Firing_Rate", "AP_Threshold", "AP_Duration", "mean_Vm",
+    "SD_Vm", "FFT_LF", "FFT_HF",
+)
+
 class NeuronProject:
 
     def __init__(self):
-        self.feature_names = [
-            "Firing_Rate", "AP_Threshold", "AP_Duration", "mean_Vm",
-            "SD_Vm", "FFT_LF", "FFT_HF",
-        ]
+        self.feature_names = list(PART1_FEATURE_NAMES)
         self.data = pd.DataFrame()
         self.matrix = []
         self.vector_metadata_matrix = []
@@ -28,10 +30,55 @@ class NeuronProject:
         voltage_features = ["AP_Threshold", "mean_Vm", "SD_Vm", "FFT_LF", "FFT_HF"]
         self.data[voltage_features] *= 1000
 
+        self.feature_names = list(PART1_FEATURE_NAMES)
         self.matrix = self.data[self.feature_names].to_numpy(dtype=float).tolist()
         self.vector_metadata_matrix = self.data.drop(
             columns=self.feature_names
         ).to_dict(orient="records")
+        self.result = None
+
+    def load_part2_data(self, input_path):
+        """Append whisking-onset changes to the loaded Part 1 neuron features.
+
+        Match by Cell_Name, retaining project order and any class subset.
+        Missing responses remain NaN for clustering-time cleaning. Repeated
+        loads replace the two features rather than appending duplicate columns.
+        """
+        if self.data.empty:
+            raise ValueError("Load Part 1 data before calling load_part2_data().")
+
+        result = pd.read_pickle(input_path)
+        responses = {}
+        for frame in result.values():
+            for row in frame.to_dict(orient="records"):
+                name = row["Cell_Name"]
+                if name in responses:
+                    raise ValueError(f"Duplicate Part 2 neuron ID: {name!r}.")
+                responses[name] = row
+
+        delta_vm, delta_fr = [], []
+        for name in self.data["Cell_Name"]:
+            row = responses.get(name)
+            if row is None:
+                delta_vm.append(float("nan"))
+                delta_fr.append(float("nan"))
+            else:
+                delta_vm.append(1000 * (row["Vm_Amplitude_post"] - row["Vm_Amplitude_pre"]))
+                delta_fr.append(row["AP_FiringRate_post"] - row["AP_FiringRate_pre"])
+
+        data = self.data.copy()
+        data["Delta_Vm"] = delta_vm
+        data["Delta_Firing_Rate"] = delta_fr
+        feature_names = list(self.feature_names)
+        for name in ("Delta_Vm", "Delta_Firing_Rate"):
+            if name not in feature_names:
+                feature_names.append(name)
+        matrix = data[feature_names].to_numpy(dtype=float).tolist()
+
+        self.data = data
+        self.feature_names = feature_names
+        self.matrix = matrix
+        # Metadata rows already follow the preserved Part 1 neuron order.
         self.result = None
 
     
@@ -73,6 +120,7 @@ class NeuronProject:
         
         clusterer = Clusterer(method=method, k=k, seed=seed)
         cluster_result = clusterer.fit(self.matrix, self.vector_metadata_matrix)
+        cluster_result.vector_field_names = list(self.feature_names)
         self.result = cluster_result
 
     
@@ -154,4 +202,5 @@ class NeuronProject:
         """"""
         clusterer = Clusterer(method=method, k=k)
         cluster_result = clusterer.consensus(self.matrix, self.vector_metadata_matrix, runs=runs)
+        cluster_result.vector_field_names = list(self.feature_names)
         self.result = cluster_result

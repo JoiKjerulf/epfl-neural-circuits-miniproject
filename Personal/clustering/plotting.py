@@ -521,6 +521,8 @@ _NEURON_FEATURE_LABELS = {
     "SD_Vm": "Vm SD (mV)",
     "FFT_LF": "FFT amplitude, 1–10 Hz (mV)",
     "FFT_HF": "FFT amplitude, 30–90 Hz (mV)",
+    "Delta_Vm": "Whisking-onset change in Vm (mV)",
+    "Delta_Firing_Rate": "Whisking-onset change in firing rate (Hz)",
 }
 
 
@@ -718,7 +720,10 @@ def _neuron_feature_columns(result, features=None):
     """Resolve matrix columns; the default layout matches the Part 1 adapter."""
     names = result.vector_field_names
     if names is None:
-        names = list(_NEURON_FEATURE_LABELS)
+        names = [
+            "Firing_Rate", "AP_Threshold", "AP_Duration", "mean_Vm",
+            "SD_Vm", "FFT_LF", "FFT_HF",
+        ]
     if len(names) != len(result.matrix[0]):
         raise ValueError("Set result.vector_field_names to match the matrix columns.")
     requested = list(names) if features is None else list(features)
