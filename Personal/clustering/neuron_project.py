@@ -198,9 +198,9 @@ class NeuronProject:
             ks=k_range, runs=runs, threshold=threshold, batches=batches,
         )
 
-    def consensus(self, method, k, runs):
+    def consensus(self, method, k, runs, threshold):
         """"""
         clusterer = Clusterer(method=method, k=k)
-        cluster_result = clusterer.consensus(self.matrix, self.vector_metadata_matrix, runs=runs)
+        cluster_result = clusterer.consensus(self.matrix, self.vector_metadata_matrix, runs=runs, threshold=threshold)
         cluster_result.vector_field_names = list(self.feature_names)
         self.result = cluster_result
